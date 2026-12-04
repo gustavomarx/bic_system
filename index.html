@@ -8122,7 +8122,7 @@ async function iniciarEnvioEmails() {
         ${progressItems.map(p => {
           const cls = p.status === 'enviado' ? 'enviado' : p.status === 'erro' ? 'erro' : p.status === 'enviando' ? 'enviando' : '';
           const icon = p.status === 'enviado' ? '✓' : p.status === 'erro' ? '✗' : p.status === 'enviando' ? '⟳' : '○';
-          const detail = p.status === 'enviado' ? ` · ${p.totalEmails} emails` : p.status === 'erro' ? ` · ${p.erro||'erro'}` : '';
+          const detail = p.status === 'enviado' ? (p.paraCoordenadores ? ` · sem distribuidor, enviado a ${p.totalEmails} coordenador(es)` : ` · ${p.totalEmails} emails`) : p.status === 'erro' ? ` · ${p.erro||'erro'}` : '';
           return `<div class="em-progress-item ${cls}">
             <span class="em-progress-icon">${icon}</span>
             <span style="flex:1">${escHtml(p.holding)}</span>
@@ -8174,6 +8174,7 @@ async function iniciarEnvioEmails() {
             if (item) {
               item.status = evt.tipo === 'enviado' ? 'enviado' : 'erro';
               if (evt.erro) item.erro = evt.erro;
+              if (evt.tipo === 'enviado') { item.totalEmails = evt.totalEmails; item.paraCoordenadores = !!evt.paraCoordenadores; }
               enviados++;
             }
             renderProgress(enviados, holdingsData.length);

@@ -2106,10 +2106,20 @@ app.post('/api/email-massa/enviar', requireAuth, requireAdmin, async (req, res) 
       send({ tipo: 'iniciando', holding: h.holding, indice: i + 1, total: holdings.length });
 
       try {
-        const toList  = h.emails.map(e => e.email).filter(ok);
-        const ccList  = [...(h.coordenadores || []).map(c => c.email), ...cc].filter(ok);
+        let   toList  = h.emails.map(e => e.email).filter(ok);
+        const coords  = (h.coordenadores || []).map(c => c.email).filter(ok);
+        let   ccList  = [...coords, ...cc].filter(ok);
         const bccList = [...cco].filter(ok);
-        if (!toList.length) throw new Error('Nenhum destinatário restante (todos bloqueados)');
+        // Sem distribuidor (sem e-mail na base ou todos bloqueados): vai para os coordenadores,
+        // que respondem colocando o distribuidor em cópia.
+        const paraCoordenadores = !toList.length;
+        if (paraCoordenadores) {
+          if (!coords.length) throw new Error(h.emails?.length
+            ? 'Distribuidores bloqueados e sem coordenador para receber'
+            : 'Sem e-mail de distribuidor nem coordenador cadastrado');
+          toList = coords;
+          ccList = cc.filter(ok).filter(e => !coords.includes(e));
+        }
 
         const holdingNome  = h.holding;
         const tags = t => t.replace(/\{\{holding\}\}/gi, holdingNome)
@@ -2137,7 +2147,7 @@ app.post('/api/email-massa/enviar', requireAuth, requireAdmin, async (req, res) 
 
         await gmail.users.messages.send({ userId: 'me', requestBody: { raw } });
 
-        send({ tipo: 'enviado', holding: h.holding, indice: i + 1, total: holdings.length, totalEmails: toList.length });
+        send({ tipo: 'enviado', holding: h.holding, indice: i + 1, total: holdings.length, totalEmails: toList.length, paraCoordenadores });
       } catch (err) {
         send({ tipo: 'erro', holding: h.holding, indice: i + 1, total: holdings.length, erro: err.message });
       }

@@ -1867,22 +1867,64 @@ async function emailsPorEmpresa(industria) {
   return porEmpresa;
 }
 
-// Agrupa por customer (distribuidor): um e-mail por empresa
+// Envio de e-mail: distribuidores com venda nos últimos 12 meses (o comparativo vem desde 2024,
+// e quem parou há mais tempo não entra na lista de envio).
+const EMAIL_MESES_SELLOUT = 12;
+function emailCorteSellout() {
+  const d = new Date();
+  const c = new Date(d.getFullYear(), d.getMonth() - (EMAIL_MESES_SELLOUT - 1), 1);
+  return `${c.getFullYear()}${String(c.getMonth() + 1).padStart(2, '0')}`;
+}
+const emailRecente = row => String(row.anoMes || '').trim().replace('-', '') >= emailCorteSellout();
+
+// Distribuidores com venda recente no comparativo mais recente da indústria: norm → nome original
+async function emailDistribuidoresSellout(tenant) {
+  const folders = getTenantFolders(tenant);
+  if (!folders?.comparativo) return null;
+  const { curr } = await dashComparativoPair(getDriveClient(true), folders.comparativo);
+  if (!curr) return null;
+  const rows = await dashDownloadParse(curr.id);
+  const out = new Map();
+  for (const r of rows) {
+    const nome = String(r.customer || '').trim();
+    if (!nome || !emailRecente(r)) continue;
+    const norm = normalizeStr(nome);
+    if (norm && !out.has(norm)) out.set(norm, nome);
+  }
+  return out;
+}
+
+// Agrupa por customer (distribuidor): um e-mail por empresa.
+// Entra quem tem usuário na base E quem tem venda recente sem usuário (semUsuario: o envio
+// vai para os coordenadores), igual à BIC por holding.
 async function emailGruposCustomer(tenant) {
-  const [porEmpresa, coordInd] = await Promise.all([emailsPorEmpresa(TENANT_LABELS[tenant]), coordenadoresDe(tenant)]);
-  const grupos = Object.entries(porEmpresa).map(([norm, e]) => {
-    const coord = new Map(coordDaEmpresa(coordInd, e.id, norm).map(c => [c.email, c]));
+  const [porEmpresa, coordInd, sellout] = await Promise.all([
+    emailsPorEmpresa(TENANT_LABELS[tenant]),
+    coordenadoresDe(tenant),
+    emailDistribuidoresSellout(tenant).catch(err => {
+      console.error(`[email-massa] sellout ${tenant}:`, err.message);
+      return null;
+    }),
+  ]);
+  const grupo = (nome, norm, id, emails) => {
+    const coord = new Map(coordDaEmpresa(coordInd, id, norm).map(c => [c.email, c]));
     return {
-      holding:       e.nome,
+      holding:       nome,
       empresas:      [norm],
-      empresasMatch: [norm],
-      emails:        [...e.emails.values()],
+      empresasMatch: emails.length ? [norm] : [],
+      emails,
       coordenadores: [...coord.values()],
       totalEmpresas: 1,
-      totalEmails:   e.emails.size,
+      totalEmails:   emails.length,
+      semUsuario:    !emails.length,
     };
-  }).sort((a, b) => a.holding.localeCompare(b.holding, 'pt-BR'));
-  return { holdings: grupos, semHolding: [] };
+  };
+  const grupos = Object.entries(porEmpresa).map(([norm, e]) => grupo(e.nome, norm, e.id, [...e.emails.values()]));
+  for (const [norm, nome] of sellout || []) {
+    if (!porEmpresa[norm]) grupos.push(grupo(nome, norm, null, []));
+  }
+  grupos.sort((a, b) => a.holding.localeCompare(b.holding, 'pt-BR'));
+  return { holdings: grupos, semHolding: [], avisoSellout: sellout ? null : 'Não consegui ler o comparativo da indústria: a lista mostra só quem tem usuário na base.' };
 }
 
 // Agrupa por holding (só BIC): holdings e customers do sellout mais recente, e-mails pelo nome da empresa
@@ -1906,7 +1948,7 @@ async function emailGruposHoldingBic() {
 
   const holdingCustomers = {};
   for (const row of selloutRows) {
-    if (!row.holding || !row.customer) continue;
+    if (!row.holding || !row.customer || !emailRecente(row)) continue;
     const h = String(row.holding).trim();
     const c = normalizeStr(String(row.customer).trim());
     if (!holdingCustomers[h]) holdingCustomers[h] = new Set();
@@ -1939,6 +1981,7 @@ async function emailGruposHoldingBic() {
       coordenadores: [...coordMap.values()],
       totalEmpresas: customersSet.size,
       totalEmails:   emailsMap.size,
+      semUsuario:    !emailsMap.size,
     });
   }
 

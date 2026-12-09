@@ -7260,6 +7260,8 @@ async function renderHoldings() {
     const data = await r.json();
     usuariosState.holdings             = data.holdings || [];
     usuariosState.semHolding           = data.semHolding || [];
+    usuariosState.avisoSellout         = data.avisoSellout || null;
+    usuariosState.filtroSemUsuario     = false;
     usuariosState.holdingsCarregado    = true;
     usuariosState.holdingsSelecionadas = new Set();
   } catch (err) {
@@ -7283,6 +7285,8 @@ async function renderHoldings() {
         <span id="holdings-resumo-texto" style="font-size:12px;color:#5a6a7e"></span>
         ${coordStatus}
         ${validStatus}
+        <span id="hld-filtro-box" style="display:inline-flex;align-items:center;gap:6px">${_hldFiltroHtml()}</span>
+        ${usuariosState.avisoSellout ? `<span style="font-size:12px;color:#92400e">⚠ ${escHtml(usuariosState.avisoSellout)}</span>` : ''}
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="dp-btn dp-btn-outline" style="font-size:12px" id="btn-coord-bq" onclick="atualizarCoordenadoresBQ()" title="Pede ao BIC Monitor (nesta máquina) para consultar o BigQuery e salvar o arquivo de coordenadores no Drive">📥 Atualizar coordenadores</button>
@@ -7321,13 +7325,51 @@ async function renderHoldings() {
   _atualizarSelecaoHoldings();
 }
 
+// Grupos visíveis (com o filtro "só sem usuário"), mantendo o índice original
+function _hldVisiveis() {
+  const todos = usuariosState.holdings.map((hld, idx) => ({ hld, idx }));
+  return usuariosState.filtroSemUsuario ? todos.filter(x => x.hld.semUsuario) : todos;
+}
+
+function _hldFiltroHtml() {
+  const rot = _emRot();
+  const sem = usuariosState.holdings.filter(h => h.semUsuario);
+  if (!sem.length) return `<span style="font-size:12px;color:#166534">✓ Todos os ${rot.varios} têm usuário na base</span>`;
+  const semCoord = sem.filter(h => !h.coordenadores.length).length;
+  const on = usuariosState.filtroSemUsuario;
+  return `<button type="button" class="dp-btn ${on ? 'dp-btn-primary' : 'dp-btn-outline'}" style="font-size:12px;padding:4px 10px"
+      onclick="usuFiltrarSemUsuario(${!on})" title="Sem usuário de distribuidor na base: o e-mail vai para os coordenadores">
+      ${on ? '✕ Mostrar todos' : `👤 Sem usuário (${sem.length})`}</button>`
+    + (semCoord ? ` <span style="font-size:12px;color:#991b1b" title="Sem usuário e sem coordenador: não há para quem enviar">⚠ ${semCoord} sem coordenador</span>` : '')
+    + (on ? ` <button type="button" class="dp-btn dp-btn-outline" style="font-size:12px;padding:4px 10px" onclick="usuCopiarSemUsuario()" title="Copia os nomes para pedir o cadastro dos usuários">📋 Copiar nomes</button>` : '');
+}
+
+function usuFiltrarSemUsuario(on) {
+  usuariosState.filtroSemUsuario = !!on;
+  const tb = document.getElementById('holdings-tbody');
+  if (tb) tb.innerHTML = _renderHoldingsLinhas();
+  const fb = document.getElementById('hld-filtro-box');
+  if (fb) fb.innerHTML = _hldFiltroHtml();
+  _atualizarSelecaoHoldings();
+}
+
+async function usuCopiarSemUsuario() {
+  const nomes = usuariosState.holdings.filter(h => h.semUsuario)
+    .map(h => h.coordenadores.length ? h.holding : `${h.holding} (sem coordenador)`).join('\n');
+  try { await navigator.clipboard.writeText(nomes); alert('✓ Nomes copiados'); }
+  catch { prompt('Copie os nomes:', nomes.replace(/\n/g, '; ')); }
+}
+
 function _renderHoldingsLinhas() {
-  const h   = usuariosState.holdings;
   const sel = usuariosState.holdingsSelecionadas;
   const porHolding = usuariosState.emailModo === 'holding';
   const ncols = porHolding ? 6 : 5;
-  return h.map((hld, idx) => {
+  return _hldVisiveis().map(({ hld, idx }) => {
     const checked = sel.has(hld.holding);
+    const destino = !hld.semUsuario ? ''
+      : hld.coordenadores.length
+        ? ` <span style="background:#fef3c7;color:#92400e;font-size:10px;font-weight:600;padding:2px 8px;border-radius:10px;white-space:nowrap" title="Sem usuário de distribuidor na base: o e-mail vai para os coordenadores">sem usuário · vai p/ coordenador</span>`
+        : ` <span style="background:#fee2e2;color:#991b1b;font-size:10px;font-weight:600;padding:2px 8px;border-radius:10px;white-space:nowrap" title="Sem usuário e sem coordenador: não há para quem enviar">sem usuário · sem coordenador</span>`;
     const nomeCoord = (nome, email) => {
       if (nome && nome !== email && !nome.includes('@')) return nome;
       return email.split('@')[0];
@@ -7343,7 +7385,7 @@ function _renderHoldingsLinhas() {
             onchange="usuToggleHolding(${idx},this.checked)" ${checked?'checked':''}>
         </td>
         <td class="hist-td" onclick="usuExpandHolding(${idx},event)" style="color:#9ca3af;font-size:12px;user-select:none" id="hld-exp-${idx}">▶</td>
-        <td class="hist-td" style="font-weight:600" onclick="usuToggleHolding(${idx})">${hEsc}</td>
+        <td class="hist-td" style="font-weight:600" onclick="usuToggleHolding(${idx})">${hEsc}${destino}</td>
         ${porHolding ? `<td class="hist-td" style="text-align:center;color:#475569" onclick="usuToggleHolding(${idx})">${hld.totalEmpresas}</td>` : ''}
         <td class="hist-td" style="text-align:center" onclick="usuToggleHolding(${idx})">
           <span style="background:${hld.totalEmails>0?'#f0fdf4':'#fee2e2'};color:${hld.totalEmails>0?'#166534':'#991b1b'};padding:2px 10px;border-radius:4px;font-size:12px;font-weight:600">${hld.totalEmails}</span>
@@ -7364,7 +7406,9 @@ function _renderHoldingsLinhas() {
           <div style="font-size:11px;color:#64748b;margin-top:12px;margin-bottom:4px;font-weight:600;text-transform:uppercase;letter-spacing:.5px">Emails distribuidores (${hld.emails.length})</div>
           <div style="display:flex;flex-wrap:wrap;gap:6px">
             ${hld.emails.map(e=>`<span style="background:#f0fdf4;color:#166534;font-size:11px;padding:3px 10px;border-radius:12px">${escHtml(e.nome)} &lt;${escHtml(e.email)}&gt;</span>`).join('')}
-          </div>` : '<div style="font-size:11px;color:#9ca3af;margin-top:12px">Nenhum email de distribuidor encontrado</div>'}
+          </div>` : `<div style="font-size:11px;color:${hld.coordenadores.length ? '#92400e' : '#991b1b'};margin-top:12px">${hld.coordenadores.length
+              ? 'Sem usuário de distribuidor na base: o e-mail vai para os coordenadores abaixo, que respondem com o distribuidor em cópia.'
+              : 'Sem usuário de distribuidor e sem coordenador: não há para quem enviar.'}</div>`}
           ${hld.coordenadores.length ? `
           <div style="font-size:11px;color:#64748b;margin-top:12px;margin-bottom:4px;font-weight:600;text-transform:uppercase;letter-spacing:.5px">Coordenadores de Vendas (${hld.coordenadores.length})</div>
           <div style="display:flex;flex-wrap:wrap;gap:6px">
@@ -7372,7 +7416,7 @@ function _renderHoldingsLinhas() {
           </div>` : ''}
         </td>
       </tr>`;
-  }).join('') + (usuariosState.semHolding.length ? `
+  }).join('') + (usuariosState.semHolding.length && !usuariosState.filtroSemUsuario ? `
     <tr class="hist-tr" style="opacity:.5">
       <td class="hist-td"></td><td class="hist-td"></td>
       <td class="hist-td" style="font-style:italic;color:#9ca3af">Sem holding</td>
@@ -7403,8 +7447,8 @@ function usuToggleHolding(idx, force) {
 
 function usuToggleTodasHoldings(checked) {
   const sel = usuariosState.holdingsSelecionadas;
-  if (checked) usuariosState.holdings.forEach(h => sel.add(h.holding));
-  else sel.clear();
+  // Com o filtro ligado, marca/desmarca só os visíveis
+  for (const { hld } of _hldVisiveis()) checked ? sel.add(hld.holding) : sel.delete(hld.holding);
   _atualizarSelecaoHoldings();
 }
 
@@ -7417,15 +7461,18 @@ function _atualizarSelecaoHoldings() {
     cb.checked = sel.has(cb.dataset.holding);
   });
   const chkTodas = document.getElementById('chk-todas');
-  if (chkTodas) chkTodas.checked = h.length > 0 && sel.size === h.length;
+  const vis = _hldVisiveis();
+  if (chkTodas) chkTodas.checked = vis.length > 0 && vis.every(x => sel.has(x.hld.holding));
 
   // Atualiza resumo
   const selCount  = sel.size;
   const selEmails = h.filter(x=>sel.has(x.holding)).reduce((a,x)=>a+x.totalEmails,0);
   const selCoord  = h.filter(x=>sel.has(x.holding)).reduce((a,x)=>a+x.coordenadores.length,0);
+  const selSemUsu = h.filter(x=>sel.has(x.holding) && x.semUsuario).length;
   const resumo = document.getElementById('holdings-resumo-texto');
   const rot = _emRot();
-  if (resumo) resumo.textContent = `${h.length} ${rot.varios} · ${selCount} selecionado(s) · ${selEmails} emails · ${selCoord} coordenadores`;
+  if (resumo) resumo.textContent = `${h.length} ${rot.varios} · ${selCount} selecionado(s) · ${selEmails} emails · ${selCoord} coordenadores`
+    + (selSemUsu ? ` · ${selSemUsu} sem usuário (vão p/ coordenador)` : '');
 
   // Atualiza botão enviar
   const btn = document.getElementById('btn-enviar-email-massa');

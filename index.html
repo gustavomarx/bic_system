@@ -6862,6 +6862,7 @@ const usuariosState = {
   gmailConectado: false,
   gmailEmail: '',
   validacaoMensal: null,
+  biLinks: {},         // link do BI por indústria (Firestore system_config/bi_links)
 };
 
 function renderUsuarios() {
@@ -7221,11 +7222,13 @@ async function renderHoldings() {
   const rot    = _emRot();
   if (emptyEl) { emptyEl.style.display = ''; emptyEl.innerHTML = `<span class="hist-spinner"></span> Carregando usuários por ${rot.um}…`; }
 
-  // Verifica Gmail e coordenadores em paralelo
-  const [gData, coordData] = await Promise.all([
+  // Verifica Gmail, coordenadores e links do BI em paralelo
+  const [gData, coordData, biData] = await Promise.all([
     fetch('/api/gmail/status').then(r=>r.json()).catch(()=>({connected:false})),
     fetch(`/api/coordenadores?tenant=${tenant}`).then(r=>r.json()).catch(()=>({mapa:{},importadoEm:null})),
+    fetch('/api/bi-links').then(r=>r.json()).catch(()=>({links:{}})),
   ]);
+  usuariosState.biLinks        = biData.links || {};
   usuariosState.gmailConectado = gData.connected;
   usuariosState.gmailEmail     = gData.email || '';
   // validacaoMensal mantida em memória — não persiste entre sessões
@@ -7288,7 +7291,7 @@ async function renderHoldings() {
             📊 Validação Mensal
             <input type="file" accept=".csv,.xlsx,.xls" style="position:absolute;inset:0;opacity:0;cursor:pointer" onchange="importarValidacaoMensal(this)">
           </label>
-          ${tenant === 'bic' ? `<a href="${_biValidacaoUrl()}" target="_blank" class="dp-btn dp-btn-outline" style="font-size:12px;padding:5px 8px;line-height:1" title="Abrir relatório no BI">🔗</a>` : ''}
+          <span id="bi-link-box" style="display:flex;gap:4px">${_biLinkBotoes()}</span>
         </div>
         <button class="dp-btn dp-btn-outline" onclick="usuariosState.holdingsCarregado=false;renderHoldings()">↻ Recarregar</button>
         <button class="dp-btn dp-btn-primary" id="btn-enviar-email-massa" onclick="abrirModalEmailMassa()" disabled style="opacity:.4">📤 Enviar Email</button>
@@ -7474,7 +7477,71 @@ async function importarCoordenadores(input) {
   input.value = '';
 }
 
+// ── Link do BI por indústria ─────────────────────────────────────────────────
+// Cadastrado pelo ✏️ ao lado de "Validação Mensal" (Firestore system_config/bi_links).
+// Se o link tiver filtro de data "entre" (ex.: VENDA_DATA;entre;…), o período é trocado
+// pelo mês de referência da validação (ou o mês atual). BIC sem link cadastrado usa o padrão.
+function _biLinkTenant(tenant = usuariosState.emailTenant) {
+  const cfg = usuariosState.biLinks?.[tenant]?.url;
+  if (cfg) return _biAjustarPeriodo(cfg);
+  return tenant === 'bic' ? _biValidacaoUrl() : '';
+}
+
+function _biAjustarPeriodo(url) {
+  const { inicio, final } = _biPeriodoRef();
+  const SEP = '(%3B|;)';
+  const re = new RegExp(`(DATA[A-Z_]*${SEP}entre${SEP})\\d{4}-\\d{2}-\\d{2}${SEP}\\d{4}-\\d{2}-\\d{2}(?:${SEP}\\d{4}-\\d{2}-\\d{2})?`, 'gi');
+  return url.replace(re, (m, pre, _s1, _s2, s3, s4) => `${pre}${inicio}${s3}${final}${s4 ? s4 + final : ''}`);
+}
+
+function _biLinkBotoes() {
+  const tenant  = usuariosState.emailTenant;
+  const label   = TENANT_CONFIG[tenant]?.label || tenant;
+  const cfg     = usuariosState.biLinks?.[tenant];
+  const url     = _biLinkTenant(tenant);
+  const estilo  = 'font-size:12px;padding:5px 8px;line-height:1';
+  if (!url) {
+    return `<button type="button" class="dp-btn dp-btn-outline" style="font-size:12px" onclick="emEditarLinkBi()" title="Cadastrar o link do relatório no BI para ${escHtml(label)}">🔗 Adicionar link do BI</button>`;
+  }
+  const quem = cfg ? `Cadastrado por ${cfg.por || '—'} em ${new Date(cfg.em).toLocaleDateString('pt-BR')}` : 'Link padrão da BIC';
+  return `<button type="button" class="dp-btn dp-btn-outline" style="${estilo}" onclick="window.open(_biLinkTenant(), '_blank')" title="Abrir relatório no BI (período do mês de referência)">🔗</button>`
+       + `<button type="button" class="dp-btn dp-btn-outline" style="${estilo}" onclick="emEditarLinkBi()" title="Editar link do BI · ${escHtml(quem)}">✏️</button>`;
+}
+
+async function emEditarLinkBi() {
+  const tenant = usuariosState.emailTenant;
+  const label  = TENANT_CONFIG[tenant]?.label || tenant;
+  const atual  = usuariosState.biLinks?.[tenant]?.url || '';
+  const url = prompt(
+    `Link do relatório no BI — ${label}\n\n` +
+    `Cole o endereço completo do relatório (https://bi.forsellers.app/…).\n` +
+    `Se ele tiver filtro de data "entre", o período é trocado pelo mês de referência na hora de abrir.\n` +
+    (tenant === 'bic' ? 'Deixe vazio para voltar ao link padrão da BIC.' : 'Deixe vazio para remover o link.'),
+    atual);
+  if (url === null || url.trim() === atual) return;
+  try {
+    const r = await fetch(`/api/bi-links/${encodeURIComponent(tenant)}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: url.trim() }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || r.status);
+    usuariosState.biLinks = usuariosState.biLinks || {};
+    if (url.trim()) usuariosState.biLinks[tenant] = { url: url.trim(), em: new Date().toISOString(), por: _currentUser?.email || '' };
+    else delete usuariosState.biLinks[tenant];
+    const box = document.getElementById('bi-link-box');
+    if (box) box.innerHTML = _biLinkBotoes();
+  } catch (err) {
+    alert('Erro ao salvar o link do BI: ' + err.message);
+  }
+}
+
 function _biValidacaoUrl() {
+  const { inicio, final } = _biPeriodoRef();
+  return `https://bi.forsellers.app/analise/41?f=VENDA_DATA%3Bentre%3B${inicio}%3B${final}%3B${final}&sort=&cruzar=&dir=ASC&campos=HOLDING%2CPARTNER_NAME%2CANO_MES_FIX%2CTIPO_DE_OPERACAO%2CVENDA_VALOR`;
+}
+
+// Primeiro e último dia do mês de referência da validação importada (ou do mês atual)
+function _biPeriodoRef() {
   const meses = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
   let ano, mesIdx;
   const ref = usuariosState.validacaoMensal?.referencia || '';
@@ -7493,7 +7560,7 @@ function _biValidacaoUrl() {
   const fim = new Date(ano, mesIdx + 1, 0).getDate();
   const inicio = `${ano}-${mes}-01`;
   const final  = `${ano}-${mes}-${String(fim).padStart(2,'0')}`;
-  return `https://bi.forsellers.app/analise/41?f=VENDA_DATA%3Bentre%3B${inicio}%3B${final}%3B${final}&sort=&cruzar=&dir=ASC&campos=HOLDING%2CPARTNER_NAME%2CANO_MES_FIX%2CTIPO_DE_OPERACAO%2CVENDA_VALOR`;
+  return { inicio, final };
 }
 
 async function importarValidacaoMensal(input) {

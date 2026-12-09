@@ -1771,6 +1771,34 @@ app.delete('/api/emails-bloqueados/:email', requireAuth, requireAdmin, async (re
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// ─── Link do BI por indústria (módulo de envio de e-mail) ─────────────────────
+// Firestore system_config/bi_links = { links: { <tenant>: { url, em, por } } }.
+// O botão 🔗 ao lado de "Validação Mensal" abre o link com o período do mês de referência.
+const biLinksRef = () => getFirebaseAdmin().firestore().collection('system_config').doc('bi_links');
+
+app.get('/api/bi-links', requireAuth, async (req, res) => {
+  try {
+    const doc = await biLinksRef().get();
+    res.json({ links: (doc.exists && doc.data().links) || {} });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.put('/api/bi-links/:tenant', requireAuth, requireAdmin, async (req, res) => {
+  const tenant = String(req.params.tenant || '').toLowerCase();
+  if (!TENANT_LABELS[tenant]) return res.status(400).json({ error: 'Indústria inválida' });
+  const url = String(req.body?.url || '').trim();
+  if (url && (!/^https?:\/\/\S+$/i.test(url) || url.length > 4000)) {
+    return res.status(400).json({ error: 'Link inválido: cole o endereço completo, começando com https://' });
+  }
+  try {
+    const valor = url
+      ? { url, em: new Date().toISOString(), por: req.user.email || '' }
+      : admin.firestore.FieldValue.delete();   // vazio = remove o link da indústria
+    await biLinksRef().set({ links: { [tenant]: valor } }, { merge: true });
+    res.json({ ok: true });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 // Coordenadores da indústria. Fonte principal: coordenadores_DD-MM-AAAA.xlsx gerado pelo monitor
 // (BigQuery bigdata.partner_user_permission, na pasta dos usuários). Sem linhas da indústria no
 // arquivo, cai no mapa importado manualmente no Firestore (legado).

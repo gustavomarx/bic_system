@@ -467,6 +467,15 @@
     .btn-clear-filter.visible { display: block; }
     .btn-clear-filter:hover { border-color: var(--red); color: var(--red); }
     .holding-filter-hint { position: absolute; top: 100%; left: 0; margin-top: 4px; font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+    /* Sugestões da busca de cliente/holding: só aparecem ao digitar */
+    .filtro-sugestoes {
+      display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 50;
+      max-height: 320px; overflow-y: auto; background: #fff;
+      border: 1px solid var(--bic-border); border-radius: 7px; box-shadow: 0 8px 24px rgba(0,0,0,.12);
+    }
+    .filtro-sug { padding: 8px 12px; font-size: 13px; cursor: pointer; color: var(--text-main); }
+    .filtro-sug:hover, .filtro-sug.ativo { background: #FFF1E6; }
+    .filtro-sug-vazio { padding: 8px 12px; font-size: 12px; color: var(--text-muted); }
 
     /* ── Loading ─────────────────────────────────────────────── */
     .loading-overlay {
@@ -3162,18 +3171,16 @@ function renderComparativo() {
       </div>
       <div class="holding-filter-wrap" id="holding-filter-wrap" style="${['mdias','marilan','asa','bombril','cicopal','fini','fruki','gallo','gtex','mdiassaud','kibon','peccin','unilever'].includes(currentTenant) ? 'display:none' : ''}">
         <label>Filtrar por holding</label>
-        <div class="holding-filter-row">
-          <input type="text" id="holding-filter" class="holding-filter-input" placeholder="Buscar holding…" list="holdings-datalist" autocomplete="off">
-          <datalist id="holdings-datalist"></datalist>
+        <div class="holding-filter-row" style="position:relative">
+          <input type="text" id="holding-filter" class="holding-filter-input" placeholder="Buscar holding…" autocomplete="off">
           <button class="btn-clear-filter" id="btn-clear-filter" title="Limpar filtro">✕</button>
         </div>
         <span class="holding-filter-hint" id="holding-filter-hint"></span>
       </div>
       <div class="holding-filter-wrap" id="customer-filter-wrap" style="${!['mdias','marilan','asa','bombril','cicopal','fini','fruki','gallo','gtex','mdiassaud','kibon','peccin','unilever'].includes(currentTenant) ? 'display:none' : ''}">
         <label>Filtrar por cliente</label>
-        <div class="holding-filter-row">
-          <input type="text" id="customer-filter" class="holding-filter-input" placeholder="Buscar cliente…" list="customers-datalist" autocomplete="off">
-          <datalist id="customers-datalist"></datalist>
+        <div class="holding-filter-row" style="position:relative">
+          <input type="text" id="customer-filter" class="holding-filter-input" placeholder="Buscar cliente…" autocomplete="off">
           <button class="btn-clear-filter" id="btn-clear-customer-filter" title="Limpar filtro">✕</button>
         </div>
         <span class="holding-filter-hint" id="customer-filter-hint"></span>
@@ -3196,56 +3203,106 @@ function renderComparativo() {
 
   document.getElementById('btn-compare').addEventListener('click', runComparison);
 
-  // ── Filtro de holding ──
-  const filterInput = document.getElementById('holding-filter');
-  const clearBtn    = document.getElementById('btn-clear-filter');
-  const filterHint  = document.getElementById('holding-filter-hint');
-
-  filterInput.addEventListener('input', () => {
-    const q = filterInput.value.trim();
-    filterInput.classList.toggle('active', q.length > 0);
-    clearBtn.classList.toggle('visible', q.length > 0);
-    if (!state.comparison) return;
-    const filtered = applyHoldingFilter(state.comparison, q);
-    renderResult(filtered);
-    updateFilterHint(filterHint, q, filtered);
+  // ── Filtros de holding (BIC) e de cliente (demais indústrias) ──
+  // Digitar só mostra sugestões; a página só é filtrada ao escolher um nome da lista.
+  state.filtroHolding = '';
+  state.filtroCliente = '';
+  _filtroAutocomplete({
+    inputId: 'holding-filter', clearId: 'btn-clear-filter', hintId: 'holding-filter-hint',
+    chave: 'filtroHolding', opcoes: () => state.opcoesHolding || [],
+    aplicar: (r, v) => applyHoldingFilter(r, v, true), hint: updateFilterHint,
   });
-
-  clearBtn.addEventListener('click', () => {
-    filterInput.value = '';
-    filterInput.classList.remove('active');
-    clearBtn.classList.remove('visible');
-    filterHint.textContent = '';
-    if (state.comparison) renderResult(state.comparison);
+  _filtroAutocomplete({
+    inputId: 'customer-filter', clearId: 'btn-clear-customer-filter', hintId: 'customer-filter-hint',
+    chave: 'filtroCliente', opcoes: () => state.opcoesCliente || [],
+    aplicar: (r, v) => applyCustomerFilter(r, v, true), hint: updateCustomerFilterHint,
   });
-
-  // ── Filtro de cliente (tenants não-BIC) ──
-  const customerFilterInput = document.getElementById('customer-filter');
-  const clearCustomerBtn    = document.getElementById('btn-clear-customer-filter');
-  const customerFilterHint  = document.getElementById('customer-filter-hint');
-
-  if (customerFilterInput) {
-    customerFilterInput.addEventListener('input', () => {
-      const q = customerFilterInput.value.trim();
-      customerFilterInput.classList.toggle('active', q.length > 0);
-      clearCustomerBtn.classList.toggle('visible', q.length > 0);
-      if (!state.comparison) return;
-      const filtered = applyCustomerFilter(state.comparison, q);
-      renderResult(filtered);
-      updateCustomerFilterHint(customerFilterHint, q, filtered);
-    });
-
-    clearCustomerBtn.addEventListener('click', () => {
-      customerFilterInput.value = '';
-      customerFilterInput.classList.remove('active');
-      clearCustomerBtn.classList.remove('visible');
-      customerFilterHint.textContent = '';
-      if (state.comparison) renderResult(state.comparison);
-    });
-  }
 
   // Executa comparativo automaticamente com os arquivos mais recentes
   runComparison();
+}
+
+// Busca com sugestões próprias (sem <datalist>, que o navegador abre inteira ao clicar):
+// a lista só aparece a partir de 2 letras e o filtro só é aplicado ao escolher um nome.
+function _filtroAutocomplete(cfg) {
+  const input  = document.getElementById(cfg.inputId);
+  const clear  = document.getElementById(cfg.clearId);
+  const hintEl = document.getElementById(cfg.hintId);
+  if (!input || !clear) return;
+  const box = document.createElement('div');
+  box.className = 'filtro-sugestoes';
+  input.parentElement.appendChild(box);
+
+  const MAX = 30;
+  const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  let itens = [], ativo = -1, total = 0;
+
+  const fechar = () => { box.style.display = 'none'; box.innerHTML = ''; itens = []; ativo = -1; };
+  const desenhar = () => {
+    box.innerHTML = itens.length
+      ? itens.map((t, i) => `<div class="filtro-sug${i === ativo ? ' ativo' : ''}" data-i="${i}">${escHtml(t)}</div>`).join('')
+        + (total > itens.length ? `<div class="filtro-sug-vazio">+${total - itens.length} — continue digitando para refinar</div>` : '')
+      : `<div class="filtro-sug-vazio">Nenhum resultado</div>`;
+    box.style.display = 'block';
+  };
+  const escolher = valor => {
+    input.value = valor;
+    fechar();
+    state[cfg.chave] = valor;
+    input.classList.add('active');
+    clear.classList.add('visible');
+    if (!state.comparison) return;
+    const filtered = cfg.aplicar(state.comparison, valor);
+    renderResult(filtered);
+    cfg.hint(hintEl, valor, filtered);
+  };
+
+  input.addEventListener('input', () => {
+    const q = norm(input.value.trim());
+    clear.classList.toggle('visible', input.value.length > 0 || !!state[cfg.chave]);
+    if (q.length < 2) return fechar();
+    const todas  = cfg.opcoes();
+    const comeca = todas.filter(t => norm(t).startsWith(q));
+    const contem = todas.filter(t => !norm(t).startsWith(q) && norm(t).includes(q));
+    total  = comeca.length + contem.length;
+    itens  = [...comeca, ...contem].slice(0, MAX);
+    ativo  = itens.length ? 0 : -1;
+    desenhar();
+  });
+  input.addEventListener('keydown', e => {
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && itens.length) {
+      e.preventDefault();
+      ativo = (ativo + (e.key === 'ArrowDown' ? 1 : -1) + itens.length) % itens.length;
+      desenhar();
+      box.querySelector('.filtro-sug.ativo')?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter' && ativo >= 0) {
+      e.preventDefault();
+      escolher(itens[ativo]);
+    } else if (e.key === 'Escape') {
+      fechar();
+    }
+  });
+  box.addEventListener('mousedown', e => {
+    const el = e.target.closest('[data-i]');
+    if (!el) return;
+    e.preventDefault();                       // não tira o foco antes de escolher
+    escolher(itens[Number(el.dataset.i)]);
+  });
+  input.addEventListener('blur', () => {
+    fechar();
+    // Saiu sem escolher: volta o texto do filtro que está aplicado
+    if (input.value !== state[cfg.chave]) input.value = state[cfg.chave] || '';
+    clear.classList.toggle('visible', !!state[cfg.chave]);
+  });
+  clear.addEventListener('click', () => {
+    input.value = '';
+    fechar();
+    state[cfg.chave] = '';
+    input.classList.remove('active');
+    clear.classList.remove('visible');
+    if (hintEl) hintEl.textContent = '';
+    if (state.comparison) renderResult(state.comparison);
+  });
 }
 
 function updateFilterHint(el, q, filtered) {
@@ -3295,29 +3352,18 @@ async function runComparison() {
     const result = compare(prevRows, currRows);
     state.comparison = result;
 
-    // Popula datalist com todas as holdings únicas
-    const dl = document.getElementById('holdings-datalist');
-    if (dl) {
-      const allH = [...new Set(result.monthRows.flatMap(m => m.holdings.map(h => h.holding)))].sort();
-      dl.innerHTML = allH.map(h => `<option value="${h}">`).join('');
-    }
+    // Opções das buscas de holding e de cliente
+    const ordena = arr => [...new Set(arr.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    state.opcoesHolding = ordena(result.monthRows.flatMap(m => m.holdings.map(h => h.holding)));
+    state.opcoesCliente = ordena(result.monthRows.flatMap(m => m.holdings.flatMap(h => h.customers.map(c => c.name))));
 
-    // Popula datalist com todos os clientes únicos (tenants não-BIC)
-    const dlC = document.getElementById('customers-datalist');
-    if (dlC) {
-      const allC = [...new Set(result.monthRows.flatMap(m => m.holdings.flatMap(h => h.customers.map(c => c.name))))].sort();
-      dlC.innerHTML = allC.map(c => `<option value="${c}">`).join('');
-    }
-
-    // Re-aplica filtro ativo (se o usuário já havia filtrado)
-    const filterInput = document.getElementById('holding-filter');
-    const activeQuery = filterInput ? filterInput.value.trim() : '';
-    const customerFilterInput = document.getElementById('customer-filter');
-    const activeCustomerQuery = customerFilterInput ? customerFilterInput.value.trim() : '';
+    // Re-aplica o filtro escolhido (se havia um)
+    const activeQuery         = state.filtroHolding || '';
+    const activeCustomerQuery = state.filtroCliente || '';
     const toRender = activeQuery
-      ? applyHoldingFilter(result, activeQuery)
+      ? applyHoldingFilter(result, activeQuery, true)
       : activeCustomerQuery
-        ? applyCustomerFilter(result, activeCustomerQuery)
+        ? applyCustomerFilter(result, activeCustomerQuery, true)
         : result;
     renderResult(toRender);
     if (activeQuery) updateFilterHint(document.getElementById('holding-filter-hint'), activeQuery, toRender);
@@ -3331,14 +3377,16 @@ async function runComparison() {
   }
 }
 
-function applyHoldingFilter(r, query) {
+// exato: nome escolhido na lista (só ele); senão, contém o texto
+function applyHoldingFilter(r, query, exato = false) {
   if (!query) return r;
   const q = query.toLowerCase();
+  const bate = s => exato ? String(s).toLowerCase() === q : String(s).toLowerCase().includes(q);
   let totalPrev = 0, totalCurr = 0;
   const filteredMonths = [];
 
   for (const mRow of r.monthRows) {
-    const holdings = mRow.holdings.filter(h => h.holding.toLowerCase().includes(q));
+    const holdings = mRow.holdings.filter(h => bate(h.holding));
     if (!holdings.length) continue;
     const mPrev = holdings.reduce((s, h) => s + h.prev, 0);
     const mCurr = holdings.reduce((s, h) => s + h.curr, 0);
@@ -3356,10 +3404,10 @@ function applyHoldingFilter(r, query) {
     filteredMonths.flatMap(m => m.holdings.filter(h => h.status === 'down').map(h => h.holding))
   )].length;
   const anomalies = {
-    gone:          r.anomalies.gone.filter(h => h.toLowerCase().includes(q)),
-    newH:          r.anomalies.newH.filter(h => h.toLowerCase().includes(q)),
+    gone:          r.anomalies.gone.filter(bate),
+    newH:          r.anomalies.newH.filter(bate),
     monthsRemoved: r.anomalies.monthsRemoved
-      .map(a => ({ ...a, holdings: a.holdings.filter(h => h.toLowerCase().includes(q)) }))
+      .map(a => ({ ...a, holdings: a.holdings.filter(bate) }))
       .filter(a => a.holdings.length),
   };
   const anomalyCount = anomalies.gone.length + anomalies.newH.length + anomalies.monthsRemoved.length;
@@ -3367,16 +3415,17 @@ function applyHoldingFilter(r, query) {
   return { ...r, monthRows: filteredMonths, totalPrev, totalCurr, totalVarAbs, totalVarPct, holdingsDown, anomalyCount, anomalies };
 }
 
-function applyCustomerFilter(r, query) {
+function applyCustomerFilter(r, query, exato = false) {
   if (!query) return r;
   const q = query.toLowerCase();
+  const bate = s => exato ? String(s || '').toLowerCase() === q : String(s || '').toLowerCase().includes(q);
   let totalPrev = 0, totalCurr = 0;
   const filteredMonths = [];
 
   for (const mRow of r.monthRows) {
     const holdings = [];
     for (const hRow of mRow.holdings) {
-      const customers = hRow.customers.filter(c => (c.name || '').toLowerCase().includes(q));
+      const customers = hRow.customers.filter(c => bate(c.name));
       if (!customers.length) continue;
       const hPrev = customers.reduce((s, c) => s + c.prev, 0);
       const hCurr = customers.reduce((s, c) => s + c.curr, 0);

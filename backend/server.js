@@ -1633,14 +1633,16 @@ app.post('/api/validacao-mensal/importar', requireAuth, requireAdmin, uploadMemo
 
     const colKeys     = Object.keys(rows[0]);
     const holdingCol  = colKeys.find(k => /^holding$/i.test(k.trim())) || colKeys.find(k => /holding/i.test(k));
-    const customerCol = colKeys.find(k => /^customer$/i.test(k.trim())) || colKeys.find(k => /customer/i.test(k));
+    // BIC exporta "Customer"; os relatórios do BI das outras indústrias trazem "Parceiro" (PARTNER_NAME)
+    const customerCol = colKeys.find(k => /^customer$/i.test(k.trim())) || colKeys.find(k => /customer/i.test(k))
+      || colKeys.find(k => /^(parceiro|partner[\s_]?name|distribuidora?)$/i.test(k.trim()));
     const tipoCol     = colKeys.find(k => /tipo.*(opera|op)/i.test(k)) || colKeys.find(k => /^tipo$/i.test(k.trim()));
     const valorCol    = colKeys.find(k => /venda.*(valor|value)/i.test(k)) || colKeys.find(k => /^valor$/i.test(k.trim()));
     const anoMesCol   = colKeys.find(k => /^ano[\s\/\-_]?m[eê]s/i.test(k.trim())) || colKeys.find(k => /ano_mes/i.test(k));
 
     if (!customerCol || !tipoCol || !valorCol) {
       return res.status(400).json({
-        error: 'Colunas não identificadas. Esperado: Customer, Tipo de Operação, Venda Valor (e HOLDING, se houver)',
+        error: `Colunas não identificadas. Esperado: Customer (ou Parceiro), Tipo de Operação, Venda Valor (e HOLDING, se houver). Encontradas: ${colKeys.join(', ')}`,
         colunas_encontradas: colKeys,
       });
     }

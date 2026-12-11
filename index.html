@@ -1846,6 +1846,8 @@
       color: var(--text-muted);
       white-space: nowrap;
     }
+    .hist-file-badge.hist-file-badge-antiga { color: #b45309; font-weight: 600; }
+    #hist-versao-sel { font-size: 12px; }
     .hist-table-wrap {
       background: #fff;
       border: 1px solid var(--bic-border);
@@ -4996,6 +4998,8 @@ async function preCarregarDepara() {
 
 const historicoState = {
   rows:       [],     // [{holding, partnerName, cnpj, anoMes, valor}]
+  arquivos:   [],     // versões no Drive (mais recente primeiro)
+  fileId:     null,   // versão carregada
   modo:       'ano',  // 'ano' | 'mes'
   anoSel:     '',
   search:     '',
@@ -5006,21 +5010,96 @@ const historicoState = {
 
 async function preCarregarHistorico() {
   if (historicoState.loaded) return;
+  const tenantAtCall = currentTenant;
   try {
-    const listResp = await fetch(`/api/historico-arquivos?tenant=${currentTenant}`);
-    if (!listResp.ok) return;
-    const files = await listResp.json();
-    if (!files.length) return;
-    const latest = files[0];
-    const dataResp = await fetch(`/api/historico-dados?fileId=${latest.id}&tenant=${currentTenant}`);
-    if (!dataResp.ok) return;
-    const { rows } = await dataResp.json();
-    historicoState.rows     = rows || [];
-    historicoState.fileDate = `${latest.name}${latest.dateFormatted ? ' · ' + latest.dateFormatted : ''}`;
-    const anos = [...new Set(rows.map(r => (r.anoMes || '').substring(0, 4)).filter(Boolean))].sort().reverse();
-    historicoState.anoSel = anos[0] || '';
-    historicoState.loaded = true;
+    const files = await _histListarArquivos(tenantAtCall);
+    if (!files.length || tenantAtCall !== currentTenant) return;
+    await _histBaixarArquivo(files[0], tenantAtCall);
   } catch { /* silencioso */ }
+}
+
+// Lista as versões do histórico no Drive (mais recente primeiro)
+async function _histListarArquivos(tenant) {
+  const resp = await fetch(`/api/historico-arquivos?tenant=${tenant}`);
+  if (!resp.ok) throw new Error(await resp.text());
+  const files = await resp.json();
+  if (tenant === currentTenant) historicoState.arquivos = files;
+  return files;
+}
+
+// Baixa uma versão e deixa no estado
+async function _histBaixarArquivo(f, tenant) {
+  const resp = await fetch(`/api/historico-dados?fileId=${f.id}&tenant=${tenant}`);
+  if (!resp.ok) throw new Error(await resp.text());
+  const { rows } = await resp.json();
+  if (tenant !== currentTenant) return false;
+  historicoState.rows     = rows || [];
+  historicoState.fileId   = f.id;
+  historicoState.fileDate = `${f.name}${f.dateFormatted ? ' · ' + f.dateFormatted : ''}`;
+  const anos = _histAnos();
+  if (!anos.includes(historicoState.anoSel)) historicoState.anoSel = anos[0] || '';
+  historicoState.loaded = true;
+  return true;
+}
+
+function _histAnos() {
+  return [...new Set(historicoState.rows.map(r => (r.anoMes || '').substring(0, 4)).filter(Boolean))].sort().reverse();
+}
+
+function _histEhVersaoAntiga() {
+  const arqs = historicoState.arquivos || [];
+  return !!(arqs.length && historicoState.fileId && historicoState.fileId !== arqs[0].id);
+}
+
+// Badge do arquivo + seletor de versões + select de anos
+function _histAtualizarCabecalho() {
+  const badge = document.getElementById('hist-file-badge');
+  if (badge) {
+    const antiga = _histEhVersaoAntiga();
+    badge.textContent = historicoState.fileDate
+      ? (antiga ? `⚠ Versão anterior: ${historicoState.fileDate}` : `Arquivo: ${historicoState.fileDate}`)
+      : '';
+    badge.classList.toggle('hist-file-badge-antiga', antiga);
+  }
+  const sel  = document.getElementById('hist-versao-sel');
+  const arqs = historicoState.arquivos || [];
+  if (sel) {
+    if (arqs.length < 2) {
+      sel.style.display = 'none';
+    } else {
+      sel.innerHTML = arqs.map((f, i) =>
+        `<option value="${f.id}">🕓 ${f.dateFormatted || f.name}${i === 0 ? ' (atual)' : ''}</option>`).join('');
+      sel.value = historicoState.fileId || arqs[0].id;
+      sel.style.display = '';
+    }
+  }
+  const selAno = document.getElementById('hist-ano-select');
+  if (selAno) {
+    selAno.innerHTML = _histAnos().map(a => `<option value="${a}">${a}</option>`).join('');
+    selAno.value = historicoState.anoSel;
+  }
+}
+
+// Troca a versão do histórico exibida
+async function histCarregarVersao(fileId) {
+  const f = (historicoState.arquivos || []).find(a => a.id === fileId);
+  if (!f || fileId === historicoState.fileId) return;
+  const sel   = document.getElementById('hist-versao-sel');
+  const badge = document.getElementById('hist-file-badge');
+  if (sel) sel.disabled = true;
+  if (badge) badge.textContent = `Carregando ${f.dateFormatted || f.name}…`;
+  try {
+    const ok = await _histBaixarArquivo(f, currentTenant);
+    if (!ok) return;
+    _histAtualizarCabecalho();
+    _histRenderModoBar();
+    renderHistoricoTable();
+  } catch (err) {
+    _histAtualizarCabecalho();
+    alert('Erro ao carregar a versão: ' + err.message);
+  } finally {
+    if (sel) sel.disabled = false;
+  }
 }
 
 async function carregarDistribuidores() {
@@ -6599,6 +6678,7 @@ function renderHistorico() {
         <input class="hist-search" id="hist-search" type="text" placeholder="Filtrar distribuidora…" oninput="renderHistoricoTable()">
         <button class="dp-btn dp-btn-outline" id="hist-btn-refresh" onclick="histRefresh()">↻ Atualizar</button>
         <span class="hist-file-badge" id="hist-file-badge"></span>
+        <select class="hist-ano-select" id="hist-versao-sel" title="Ver uma versão anterior do histórico" onchange="histCarregarVersao(this.value)" style="display:none"></select>
       </div>
       <div class="inativ-modo-bar" id="hist-modo-bar" style="display:none"></div>
       <div class="hist-table-wrap" id="hist-table-wrap">
@@ -6615,12 +6695,8 @@ function renderHistorico() {
     </div>
   `;
   if (historicoState.loaded) {
-    const anos = [...new Set(historicoState.rows.map(r => (r.anoMes || '').substring(0, 4)).filter(Boolean))].sort().reverse();
-    historicoState.anoSel = historicoState.anoSel || anos[0] || '';
-    const selAno = document.getElementById('hist-ano-select');
-    if (selAno) { selAno.innerHTML = anos.map(a => `<option value="${a}">${a}</option>`).join(''); selAno.value = historicoState.anoSel; }
-    const badge = document.getElementById('hist-file-badge');
-    if (badge && historicoState.fileDate) badge.textContent = `Arquivo: ${historicoState.fileDate}`;
+    historicoState.anoSel = historicoState.anoSel || _histAnos()[0] || '';
+    _histAtualizarCabecalho();
     _histRenderModoBar();
     renderHistoricoTable();
   } else {
@@ -6656,13 +6732,11 @@ async function histRefresh() {
 }
 
 async function carregarHistoricoVendas() {
+  const tenantAtCall = currentTenant;
   try {
-    // 1. Lista arquivos para pegar o mais recente
-    const listResp = await fetch(`/api/historico-arquivos?tenant=${currentTenant}`);
-    if (!listResp.ok) throw new Error(await listResp.text());
-    const files = await listResp.json();
-
-    const badgeEl = document.getElementById('hist-file-badge');
+    // 1. Lista as versões; abre a mais recente
+    const files = await _histListarArquivos(tenantAtCall);
+    if (tenantAtCall !== currentTenant) return;
 
     if (!files.length) {
       const emptyEl = document.getElementById('hist-empty');
@@ -6670,27 +6744,11 @@ async function carregarHistoricoVendas() {
       return;
     }
 
-    const latest = files[0];
-    if (badgeEl) badgeEl.textContent = `Arquivo: ${latest.name}${latest.dateFormatted ? ' · ' + latest.dateFormatted : ''}`;
-
     // 2. Baixa e parseia
-    const dataResp = await fetch(`/api/historico-dados?fileId=${latest.id}&tenant=${currentTenant}`);
-    if (!dataResp.ok) throw new Error(await dataResp.text());
-    const { rows } = await dataResp.json();
+    historicoState.anoSel = '';
+    if (!await _histBaixarArquivo(files[0], tenantAtCall)) return;
 
-    historicoState.rows     = rows || [];
-    historicoState.fileDate = `${latest.name}${latest.dateFormatted ? ' · ' + latest.dateFormatted : ''}`;
-    historicoState.loaded   = true;
-
-    // Popular select de anos
-    const anos = [...new Set(rows.map(r => (r.anoMes || '').substring(0, 4)).filter(Boolean))].sort().reverse();
-    historicoState.anoSel = anos[0] || '';
-    const selAno = document.getElementById('hist-ano-select');
-    if (selAno) {
-      selAno.innerHTML = anos.map(a => `<option value="${a}">${a}</option>`).join('');
-      selAno.value = historicoState.anoSel;
-    }
-
+    _histAtualizarCabecalho();
     _histRenderModoBar();
     renderHistoricoTable();
   } catch (err) {
@@ -9094,6 +9152,8 @@ function switchTenant(tenant, mod) {
   historicoState.loaded = false;
   historicoState.rows = [];
   historicoState.fileDate = '';
+  historicoState.arquivos = [];
+  historicoState.fileId = null;
 
   // Update badge and label
   const cfg = TENANT_CONFIG[tenant];
